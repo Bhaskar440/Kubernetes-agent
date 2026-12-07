@@ -1,0 +1,128 @@
+# tools.py
+# All the "hands" of the agent live here. Gemini decides WHICH tool to call;
+# ADK runs it; these functions just talk to the cluster and return text.
+# Every tool is READ-ONLY: nothing here can change or delete anything.
+
+import re
+import subprocess
+
+# Cap on how much text one tool may return to the LLM.
+# Keeps cost low and avoids flooding the model with huge output.
+MAX_CHARS = 15000
+
+# A valid Kubernetes name: lowercase letters, digits, "-" and ".".
+# We check every name coming from the LLM against this before building a command.
+# Without it, a name like "--all-namespaces" would be read by kubectl as a flag.
+NAME_OK = re.compile(r"^[a-z0-9][a-z0-9.\-]*$")
+
+
+def _kubectl(args: list[str]) -> dict:
+    cmd = "kubectl " + " ".join(args)
+    try:
+        result = subprocess.run(
+            ["kubectl", *args], capture_output=True, text=True, timeout=30
+        )
+    except FileNotFoundError:
+        return {"command": cmd, "error": "kubectl not found on PATH."}
+    except subprocess.TimeoutExpired:
+        return {"command": cmd, "error": "kubectl timed out after 30 seconds.",
+                "hint": "Cluster is probably unreachable."}
+
+    if result.returncode != 0:
+        err = result.stderr.strip()[-2000:]
+        out = {"command": cmd, "exit_code": result.returncode, "error": err}
+        low = err.lower()
+        if "could not find the requested resource" in low:
+            out["hint"] = ("API-LEVEL error, NOT a missing pod. A missing pod says "
+                           "'pods \"<name>\" not found'. Suspect wrong kubeconfig/context, "
+                           "wrong API endpoint, or a broken cluster.")
+        elif "connection refused" in low or "unable to connect" in low:
+            out["hint"] = "Cluster is not reachable. Check that it is running."
+        elif "not found" in low:
+            out["hint"] = "The named resource does not exist in that namespace."
+        return out
+
+    text = result.stdout[-MAX_CHARS:]
+    if not text.strip():
+        return {"command": cmd, "exit_code": 0,
+                "output": "(empty: command succeeded, no matching resources)"}
+    return {"command": cmd, "exit_code": 0, "output": text}
+
+def _bad(*names: str) -> bool:
+    """True if any non-empty name is not a valid Kubernetes name."""
+    return any(n and not NAME_OK.match(n) for n in names)
+
+
+# NOTE: ADK shows each function's docstring and parameter names to Gemini.
+# That is how Gemini decides which tool fits a question, so the docstrings
+# below are written for the LLM. Keep them clear and specific.
+
+
+def list_pods(namespace: str = "") -> dict:
+    """List pods with their status and restart counts.
+    Leave namespace empty to list pods in ALL namespaces.
+    Use this first when the user does not name a specific pod."""
+    if _bad(namespace):
+        return {"error": "invalid namespace"}
+    args = ["get", "pods", "-o", "wide"]
+    # "-n <ns>" = one namespace, "-A" = all namespaces
+    args += ["-n", namespace] if namespace else ["-A"]
+    return _kubectl(args)
+
+
+def get_pod_events(pod_name: str, namespace: str = "default") -> dict:
+    """Get Kubernetes events for one pod: scheduling problems, image pull
+    failures, OOMKilled, probe failures, evictions."""
+    if _bad(pod_name, namespace):
+        return {"error": "invalid pod or namespace name"}
+    return _kubectl([
+        "get", "events", "-n", namespace,
+        # only events about this pod, not the whole namespace
+        "--field-selector", f"involvedObject.name={pod_name}",
+        # oldest first, newest last, so the timeline reads in order
+        "--sort-by=.lastTimestamp",
+    ])
+
+
+def get_pod_logs(pod_name: str, namespace: str = "default",
+                 previous: bool = False, tail_lines: int = 200) -> dict:
+    """Get the most recent container logs of a pod.
+    Set previous=True to get logs of the LAST CRASHED container
+    (use this for CrashLoopBackOff, because the current container may be empty)."""
+    if _bad(pod_name, namespace):
+        return {"error": "invalid pod or namespace name"}
+    args = [
+        "logs", pod_name, "-n", namespace,
+        # only the last N lines; capped at 1000 so one call can't dump a huge log
+        f"--tail={max(1, min(tail_lines, 1000))}",
+    ]
+    if previous:
+        args.append("--previous")  # logs from before the last restart
+    return _kubectl(args)
+
+
+def get_deployment_history(deployment: str, namespace: str = "default") -> dict:
+    """Get the rollout history (revisions) of a deployment.
+    Use it to check whether a recent change caused the problem."""
+    if _bad(deployment, namespace):
+        return {"error": "invalid deployment or namespace name"}
+    return _kubectl(["rollout", "history", f"deployment/{deployment}", "-n", namespace])
+
+
+def investigate_log_file(path: str) -> dict:
+    """Read a saved log file from disk (for example error.txt).
+    Use only when the user gives a file path."""
+    try:
+        with open(path, encoding="utf-8", errors="ignore") as f:
+            # last 5x MAX_CHARS: files may be larger than live pod logs
+            return {"content": f.read()[-MAX_CHARS * 5:]}
+    except FileNotFoundError:
+        return {"error": f"File not found: {path}"}
+    except OSError as e:
+        return {"error": f"Could not read file: {e}"}
+def cluster_health() -> dict:
+    """Check whether kubectl can reach the cluster at all. Call this FIRST
+    whenever any other tool returns an error, or before blaming a pod."""
+    ctx = _kubectl(["config", "current-context"])
+    info = _kubectl(["cluster-info"])
+    return {"context": ctx, "cluster_info": info}    

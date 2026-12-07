@@ -1,32 +1,46 @@
-from google.adk.agents.llm_agent import Agent
+# agent.py
+# The "brain wiring": picks the model, gives the instructions, registers the tools.
+# The relative import (leading dot) is required because adk loads my_agent as a package.
 
-# function should be build which takes error.txt and analyzes it and gives detailed analysis for that
-def read_log(path: str) -> dict:
-    """Read a log file and return its content."""
-    with open(path, encoding="utf-8", errors="ignore") as f:
-        return {"content": f.read()[-20000:]}  # it only reads last 20k chars
-    
-"""Find known Kubernetes failure patterns with line numbers."""
-def find_patterns(path: str) -> dict:
-    keys = ["OOMKilled", "CrashLoopBackOff", "ImagePullBackOff", "ErrImagePull", "Evicted",
-        "refused", "Error", "Failed", "FATAL", "PANIC", "DiskPressure", "No space left"]
-    hits = []
-    with open(path, encoding="utf-8", errors="ignore") as f:
-        for i, line in enumerate(f, 1):
-            if any(k.lower() in line.lower() for k in keys):
-                hits.append(f"{i}: {line.strip()}")
-    return {"matches": hits[:100]}    
-  
-root_agent = Agent(
-    model='gemini-3.8-flash',
-    name='k8_investigator',
-    description='A helpful assistant for user questions.',
-    instruction=(
-    "You investigate Kubernetes logs. Call find_patterns first, then read_log for full context. "
-    "Report: 1) Summary of all failures found 2) Root cause for each, and any cause-effect links "
-    "between failures 3) Evidence: quote exact log lines with line numbers 4) Fix steps in priority order. "
-    "Explain in simple words."
-),
-tools = [read_log, find_patterns]
+from google.adk.agents.llm_agent import Agent
+from .tools import (
+    list_pods,
+    get_pod_events,
+    get_pod_logs,
+    get_deployment_history,
+    investigate_log_file,
+    cluster_health
 )
 
+root_agent = Agent(
+    model="gemini-3.5-flash-lite",  # use whichever model name works for your API key
+    name="k8s_self_investigator",
+    description="Investigates Kubernetes problems by choosing the right tools per question.",
+    # The instruction is the main control over HOW Gemini behaves.
+    instruction=(
+       "You are a Kubernetes investigator. Call only the tools the question needs. "
+    "RULES: "
+    "1) If ANY tool returns an error, call cluster_health next, before anything else. "
+    "2) If a tool result has a 'hint', treat it as the most reliable explanation. "
+    "3) Only attribute an error to a tool if that tool's result contains it; "
+    "name the command shown in the result. "
+    "4) Never suggest a pod name that does not appear in tool output. "
+    "5) 'No resources found' or an empty output is NOT an error. "
+    "6) Quote evidence word for word; never edit or invent quotes. "
+    "FINAL ANSWER FORMAT: "
+    "1) Summary (1-2 lines) "
+    "2) Root cause: FACTS (from tool output) then HYPOTHESES (labeled as guesses) "
+    "3) Evidence: command + exact quoted output for each item "
+    "4) Fix steps in priority order; do not repeat steps a tool already ran. "
+    "Use simple words. You only read; never claim you changed anything."
+    ),
+    # Gemini sees only these. A function not listed here cannot be called.
+    tools=[
+        list_pods,
+        get_pod_events,
+        get_pod_logs,
+        get_deployment_history,
+        investigate_log_file,
+        cluster_health,
+    ],
+)
