@@ -1,2 +1,6 @@
-.env
-.adk/
+.venv/
+__pycache__/
+my_agent/.adk/
+my_agent/.env
+evals/results/*
+!evals/results/baseline.json

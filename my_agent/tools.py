@@ -108,21 +108,40 @@ def get_deployment_history(deployment: str, namespace: str = "default") -> dict:
         return {"error": "invalid deployment or namespace name"}
     return _kubectl(["rollout", "history", f"deployment/{deployment}", "-n", namespace])
 
-
-def investigate_log_file(path: str) -> dict:
-    """Read a saved log file from disk (for example error.txt).
-    Use only when the user gives a file path."""
-    try:
-        with open(path, encoding="utf-8", errors="ignore") as f:
-            # last 5x MAX_CHARS: files may be larger than live pod logs
-            return {"content": f.read()[-MAX_CHARS * 5:]}
-    except FileNotFoundError:
-        return {"error": f"File not found: {path}"}
-    except OSError as e:
-        return {"error": f"Could not read file: {e}"}
 def cluster_health() -> dict:
     """Check whether kubectl can reach the cluster at all. Call this FIRST
     whenever any other tool returns an error, or before blaming a pod."""
     ctx = _kubectl(["config", "current-context"])
     info = _kubectl(["cluster-info"])
     return {"context": ctx, "cluster_info": info}    
+def describe_pod(pod_name: str, namespace: str = "default") -> dict:
+    """Full details of one pod: probes, resource requests/limits, last termination
+    reason (OOMKilled, exit code), and events at the bottom."""
+    if _bad(pod_name, namespace):
+        return {"error": "invalid pod or namespace name"}
+    return _kubectl(["describe", "pod", pod_name, "-n", namespace])
+
+
+def get_nodes() -> dict:
+    """List cluster nodes with status (Ready / NotReady)."""
+    return _kubectl(["get", "nodes", "-o", "wide"])
+
+
+def describe_node(node_name: str) -> dict:
+    """Details of one node: conditions (MemoryPressure, DiskPressure, Ready),
+    capacity, allocated resources, and recent events."""
+    if _bad(node_name):
+        return {"error": "invalid node name"}
+    return _kubectl(["describe", "node", node_name])
+
+
+def get_service_endpoints(service: str, namespace: str = "default") -> dict:
+    """Check why a Service gets no traffic: its selector, its endpoints, and the
+    labels on pods in that namespace."""
+    if _bad(service, namespace):
+        return {"error": "invalid service or namespace name"}
+    return {
+        "service": _kubectl(["get", "svc", service, "-n", namespace, "-o", "wide"]),
+        "endpoints": _kubectl(["get", "endpoints", service, "-n", namespace]),
+        "pods_and_labels": _kubectl(["get", "pods", "-n", namespace, "--show-labels"]),
+    }    

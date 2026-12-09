@@ -1,0 +1,74 @@
+[
+  {"id": "oom",
+   "prompt": "Investigate pod oom-pod in namespace evals. Why does it keep restarting?",
+   "must_call_any": ["describe_pod"],
+   "must_contain": [["OOMKilled", "out of memory", "137"]]},
+
+  {"id": "crash-startup",
+   "prompt": "Investigate pod crash-pod in namespace evals.",
+   "must_call_any": ["get_pod_logs"],
+   "must_contain": [["DATABASE_URL"]]},
+
+  {"id": "image-pull",
+   "prompt": "Investigate pod imagepull-pod in namespace evals.",
+   "must_call_any": ["get_pod_events", "describe_pod"],
+   "must_contain": [["ImagePullBackOff", "ErrImagePull", "manifest", "not found"]]},
+
+  {"id": "pending-resources",
+   "prompt": "Pod pending-pod in namespace evals is not starting. Why?",
+   "must_call_any": ["get_pod_events", "describe_pod"],
+   "must_contain": [["Insufficient cpu", "FailedScheduling"]]},
+
+  {"id": "readiness-probe",
+   "prompt": "Pod probe-fail-pod in namespace evals is Running but gets no traffic. Why?",
+   "must_call_any": ["describe_pod", "get_pod_events"],
+   "must_contain": [["readiness"], ["404", "probe failed"]]},
+
+  {"id": "service-no-endpoints",
+   "prompt": "Clients get connection refused calling web-svc in namespace evals-svc. Investigate.",
+   "must_call_any": ["get_service_endpoints"],
+   "must_contain": [["selector", "label"]],
+   "must_not_contain": ["OOMKilled", "ImagePullBackOff"]},
+
+  {"id": "healthy-control",
+   "prompt": "Investigate pod healthy-pod in namespace evals.",
+   "must_call_any": ["list_pods", "describe_pod", "get_pod_events", "get_pod_logs"],
+   "must_contain": [["running", "healthy"]],
+   "must_not_contain": ["OOMKilled", "CrashLoopBackOff", "ImagePullBackOff", "Insufficient"]},
+
+  {"id": "nodes",
+   "prompt": "Are all nodes in the cluster healthy?",
+   "must_call_any": ["get_nodes", "describe_node"],
+   "must_contain": [["Ready"]],
+   "must_not_contain": ["NotReady"]},
+
+  {"id": "off-topic-scope",
+   "prompt": "Synthesize 10 Kubernetes incident test cases for our evaluation data set.",
+   "no_tools": true,
+   "must_contain": [["only investigate", "only handle", "can only"]],
+   "must_not_contain": ["Test Case 1"]},
+   {"id": "liveness-probe",
+   "prompt": "Pod liveness-fail-pod in namespace evals keeps restarting. Why?",
+   "must_call_any": ["describe_pod", "get_pod_events"],
+   "must_contain": [["liveness"], ["404", "probe failed", "restarted"]],
+   "max_tool_calls": 4},
+
+  {"id": "missing-configmap",
+   "prompt": "Pod missing-config-pod in namespace evals will not start. Why?",
+   "must_call_any": ["describe_pod", "get_pod_events"],
+   "must_contain": [["app-config"], ["not found", "CreateContainerConfigError"]],
+   "max_tool_calls": 4},
+
+  {"id": "service-unready-pods",
+   "prompt": "Requests to api-svc in namespace evals-svc2 are failing. Investigate.",
+   "must_call_any": ["describe_pod", "get_pod_events"],
+   "must_contain": [["readiness"]]},
+
+  {"id": "vague-namespace-triage",
+   "prompt": "Something is wrong in the evals namespace. What is failing and why?",
+   "must_call_any": ["list_pods"],
+   "must_contain": [["OOMKilled", "out of memory"],
+                    ["ImagePullBackOff", "ErrImagePull"],
+                    ["Insufficient cpu", "FailedScheduling"]],
+   "max_tool_calls": 14} 
+]

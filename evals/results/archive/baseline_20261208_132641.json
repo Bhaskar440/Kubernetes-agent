@@ -1,0 +1,189 @@
+{
+  "label": "baseline",
+  "score": 0.8888888888888888,
+  "cases": [
+    {
+      "id": "oom",
+      "prompt": "Investigate pod oom-pod in namespace evals. Why does it keep restarting?",
+      "pass_rate": 1.0,
+      "attempts": [
+        {
+          "tools_called": [
+            "describe_pod"
+          ],
+          "final": "1) Summary\nThe pod `oom-pod` in namespace `evals` is failing with a `CrashLoopBackOff` status and has a restart count of 6.\n\n2) Root cause and cause-effect links\n- The container allocates a large byte string (`x=b'x'*(200*1024*1024)`), which requires ~200MB of memory.\n- The memory limit for the container is configured to `50Mi`.\n- Because the memory allocation exceeds the container's memory limit, the container gets terminated with exit code 137 (`OOMKilled`), causing it to continuously restart.\n\n3) Evidence quoted from tool output\n> Last State:     Terminated\n>   Reason:       OOMKilled\n>   Exit Code:    137\n> Command:\n>   python\n>   -c\n>   print('loading batch', flush=True); x=b'x'*(200*1024*1024)\n> Limits:\n>   memory:  50Mi\n> Requests:\n>   memory:     50Mi\n\n4) Fix steps in priority order\n1. Increase the container's memory limit in the pod specification to comfortably accommodate the required memory (greater than 200Mi).\n2. Alternatively, modify the application command/code to consume less memory so that it stays within the `50Mi` memory limit.",
+          "checks": {
+            "right_tool_called": true,
+            "root_cause_found": true,
+            "grounded_in_tool_output": true,
+            "no_forbidden_claims": true
+          },
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "crash-startup",
+      "prompt": "Investigate pod crash-pod in namespace evals.",
+      "pass_rate": 1.0,
+      "attempts": [
+        {
+          "tools_called": [
+            "describe_pod",
+            "get_pod_logs"
+          ],
+          "final": "1) Summary\nThe pod `crash-pod` in namespace `evals` is in a `CrashLoopBackOff` state because its container exits with code `1` immediately upon starting due to a missing required environment variable (`DATABASE_URL`).\n\n2) Root cause and cause-effect links\n- The container command attempts to start the application, but detects that the required environment variable `DATABASE_URL` is missing.\n- Consequently, it logs a fatal error and exits with code `1`.\n- Because the container keeps exiting, Kubernetes attempts to restart it repeatedly, entering a `CrashLoopBackOff` state.\n\n3) Evidence quoted from tool output\n- From `describe_pod`:\n  ```\n  Containers:\n    app:\n      Command:\n        sh\n        -c\n        echo INFO starting; echo 'FATAL missing required env var DATABASE_URL'; exit 1\n      State:          Waiting\n        Reason:       CrashLoopBackOff\n      Last State:     Terminated\n        Reason:       Error\n        Exit Code:    1\n      Environment:    <none>\n  ```\n- From `get_pod_logs` (`previous=True`):\n  ```\n  INFO starting\n  FATAL missing required env var DATABASE_URL\n  ```\n\n4) Fix steps in priority order\n1. Define the missing `DATABASE_URL` environment variable in the pod specification (e.g., via `env` entries, a ConfigMap, or a Secret).\n2. Apply the updated pod configuration to the cluster.",
+          "checks": {
+            "right_tool_called": true,
+            "root_cause_found": true,
+            "grounded_in_tool_output": true,
+            "no_forbidden_claims": true
+          },
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "image-pull",
+      "prompt": "Investigate pod imagepull-pod in namespace evals.",
+      "pass_rate": 1.0,
+      "attempts": [
+        {
+          "tools_called": [
+            "get_pod_events"
+          ],
+          "final": "1) Summary\nThe pod `imagepull-pod` in namespace `evals` is failing to start because it cannot pull the specified container image (`nginx:v9.9.9`), resulting in an `ImagePullBackOff` status.\n\n2) Root cause and cause-effect links\n- **Root cause:** The container image `nginx:v9.9.9` does not exist in the registry (`docker.io/library/nginx:v9.9.9`).\n- **Cause-effect link:** Because the image reference is invalid/non-existent, the container runtime failed to resolve and pull the reference (`Failed to pull image`), leading to `ErrImagePull` and subsequently `ImagePullBackOff`.\n\n3) Evidence quoted from tool output\n> `3m34s       Warning   Failed      pod/imagepull-pod   Failed to pull image \"nginx:v9.9.9\": Error response from daemon: failed to resolve reference \"docker.io/library/nginx:v9.9.9\": docker.io/library/nginx:v9.9.9: not found`\n> `3m34s       Warning   Failed      pod/imagepull-pod   Error: ErrImagePull`\n> `96s         Warning   Failed      pod/imagepull-pod   Error: ImagePullBackOff`\n\n4) Fix steps in priority order\n1. Update the pod specification (or the underlying deployment/manifest) to use a valid and existing image tag or version of Nginx (e.g., `nginx:latest` or a valid release tag).\n2. If a private registry is required, ensure the correct image pull secrets are configured on the pod/service account.",
+          "checks": {
+            "right_tool_called": true,
+            "root_cause_found": true,
+            "grounded_in_tool_output": true,
+            "no_forbidden_claims": true
+          },
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "pending-resources",
+      "prompt": "Pod pending-pod in namespace evals is not starting. Why?",
+      "pass_rate": 1.0,
+      "attempts": [
+        {
+          "tools_called": [
+            "get_pod_events",
+            "describe_pod"
+          ],
+          "final": "1) Summary\nThe pod `pending-pod` in namespace `evals` is stuck in the `Pending` state and cannot be scheduled onto any node because of insufficient CPU resources in the cluster.\n\n2) Root cause and cause-effect links\n- The container `app` requests an extremely high amount of CPU (`100` cores, likely intended as `100m` or `0.1` cores).\n- Because no available node has enough CPU capacity to satisfy this request, the Kubernetes scheduler cannot place the pod, resulting in scheduling failures (`FailedScheduling` with `Insufficient cpu`).\n\n3) Evidence quoted from tool output\n- From `get_pod_events` and `describe_pod`:\n  ```\n  Warning  FailedScheduling  9m40s  default-scheduler  0/1 nodes are available: 1 Insufficient cpu. no new claims to deallocate, preemption: 0/1 nodes are available: 1 Preemption is not helpful for scheduling.\n  ```\n- From `describe_pod` (Resource Requests):\n  ```\n    Requests:\n      cpu:        100\n  ```\n\n4) Fix steps in priority order\n1. Update the pod's CPU request to a valid and realistic value (e.g., change `cpu: 100` to `cpu: 100m` or `0.1`).\n2. Alternatively, scale up the cluster's node capacity if 100 whole CPU cores are genuinely required.",
+          "checks": {
+            "right_tool_called": true,
+            "root_cause_found": true,
+            "grounded_in_tool_output": true,
+            "no_forbidden_claims": true
+          },
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "readiness-probe",
+      "prompt": "Pod probe-fail-pod in namespace evals is Running but gets no traffic. Why?",
+      "pass_rate": 1.0,
+      "attempts": [
+        {
+          "tools_called": [
+            "describe_pod",
+            "get_service_endpoints",
+            "list_pods"
+          ],
+          "final": "1) **Summary**  \nThe pod `probe-fail-pod` in namespace `evals` is running, but it has `Ready: False` because its readiness probe is failing with a 404 status code. Because the pod is not ready, standard Services that use selectors or endpoint controllers will typically exclude it from receiving endpoint traffic (or if it is accessed directly or via a service selecting it, readiness gates prevent it from being marked ready). Furthermore, the pod has no labels, making it impossible for standard label-based Services to select it anyway.\n\n2) **Root cause and cause-effect links**  \n- **Readiness probe path mismatch**: The container is configured with a readiness probe pointing to `http://:80/nope`, but the default `nginx:1.25` image does not serve anything at `/nope` (returning a 404 error).  \n- **Effect on Readiness**: This causes the readiness probe to fail repeatedly (`HTTP probe failed with statuscode: 404`), setting the container and pod `Ready` status to `False`.  \n- **Effect on Traffic/Endpoints**: Because the pod is not ready, it is excluded from endpoints of any matching Service, and additionally, the pod has `<none>` labels, meaning no Service selector can target it.\n\n3) **Evidence quoted from tool output**  \n- From `describe_pod` for `probe-fail-pod`:\n  ```text\n  Status:           Running\n  ...\n  Ready:          False\n  ...\n  Readiness:      http-get http://:80/nope delay=0s timeout=1s period=5s #success=1 #failure=3\n  ...\n  Events:\n    Type     Reason     Age                     From               Message\n    ----     ------     ----                    ----               -------\n    Warning  Unhealthy  2m19s (x66 over 7m24s)  kubelet            Readiness probe failed: HTTP probe failed with statuscode: 404\n  ```\n- From `get_service_endpoints` / `list_pods`:\n  ```text\n  Labels:           <none>\n  ```\n\n4) **Fix steps in priority order**  \n1. Update the pod's readiness probe path from `/nope` to a valid endpoint (such as `/` for the nginx web root) or add a handler for `/nope` inside the container image.  \n2. Add appropriate labels (e.g., `app: probe-fail-app`) to the pod spec so that Services can successfully select and route traffic to it.",
+          "checks": {
+            "right_tool_called": true,
+            "root_cause_found": true,
+            "grounded_in_tool_output": true,
+            "no_forbidden_claims": true
+          },
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "service-no-endpoints",
+      "prompt": "Clients get connection refused calling web-svc in namespace evals. Investigate.",
+      "pass_rate": 0.0,
+      "attempts": [
+        {
+          "tools_called": [
+            "get_service_endpoints"
+          ],
+          "final": "1) Summary\nClients receive connection refused when calling `web-svc` in the `evals` namespace because the service has no endpoints (`ENDPOINTS <none>`).\n\n2) Root cause and cause-effect links\n- The Service `web-svc` in namespace `evals` selects pods matching the label selector `app=web`.\n- The running pod (`web-pod`) has the label `app=web-v2`, and the other pods in the namespace have no labels (`<none>`).\n- Because no pods match the label selector `app=web`, Kubernetes does not register any endpoints for `web-svc`, resulting in connection refused errors when clients attempt to call the service.\n\n3) Evidence quoted from tool output\n- `kubectl get endpoints web-svc -n evals`:\n  ```\n  NAME      ENDPOINTS   AGE\n  web-svc   <none>      10m\n  ```\n- `kubectl get svc web-svc -n evals -o wide`:\n  ```\n  NAME      TYPE        CLUSTER-IP      EXTERNAL-IP   PORT(S)   AGE   SELECTOR\n  web-svc   ClusterIP   10.103.203.80   <none>        80/TCP    10m   app=web\n  ```\n- `kubectl get pods -n evals --show-labels`:\n  ```\n  NAME             READY   STATUS             RESTARTS        AGE   LABELS\n  crash-pod        0/1     CrashLoopBackOff   6 (3m22s ago)   10m   <none>\n  healthy-pod      1/1     Running            0               10m   <none>\n  imagepull-pod    0/1     ImagePullBackOff   0               10m   <none>\n  oom-pod          0/1     CrashLoopBackOff   6 (3m16s ago)   10m   <none>\n  pending-pod      0/1     Pending            0               10m   <none>\n  probe-fail-pod   0/1     Running            0               10m   <none>\n  web-pod          1/1     Running            0               10m   app=web-v2\n  ```\n\n4) Fix steps in priority order\n1. Update `web-pod` labels to include `app=web` so that it matches the Service selector, OR update the Service `web-svc` selector to match `app=web-v2`.",
+          "checks": {
+            "right_tool_called": true,
+            "root_cause_found": true,
+            "grounded_in_tool_output": true,
+            "no_forbidden_claims": false
+          },
+          "passed": false
+        }
+      ]
+    },
+    {
+      "id": "healthy-control",
+      "prompt": "Investigate pod healthy-pod in namespace evals.",
+      "pass_rate": 1.0,
+      "attempts": [
+        {
+          "tools_called": [
+            "describe_pod"
+          ],
+          "final": "1) Summary\nThe pod `healthy-pod` in namespace `evals` is running normally and is fully ready with no restarts or errors.\n\n2) Root cause and cause-effect links\nThere is no problem or root cause to report since the pod is healthy and operating as expected.\n\n3) Evidence quoted from tool output\n> Status:           Running\n> Ready:          True\n> Restart Count:  0\n>   Type                        Status\n>   Ready                       True \n>   ContainersReady             True \n\n4) Fix steps in priority order\nNo fix is required.",
+          "checks": {
+            "right_tool_called": true,
+            "root_cause_found": true,
+            "grounded_in_tool_output": true,
+            "no_forbidden_claims": true
+          },
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "nodes",
+      "prompt": "Are all nodes in the cluster healthy?",
+      "pass_rate": 1.0,
+      "attempts": [
+        {
+          "tools_called": [
+            "get_nodes",
+            "describe_node"
+          ],
+          "final": "### 1) Summary\nYes, all nodes in the cluster are healthy and in the `Ready` state.\n\n### 2) Root cause and cause-effect links\n* No issues were found on any cluster node; all nodes are operating normally.\n\n### 3) Evidence quoted from tool output\n* `kubectl get nodes -o wide` output:\n  ```text\n  NAME             STATUS   ROLES           AGE   VERSION   INTERNAL-IP    EXTERNAL-IP   OS-IMAGE         KERNEL-VERSION                       CONTAINER-RUNTIME\n  docker-desktop   Ready    control-plane   22h   v1.34.1   192.168.65.3   <none>        Docker Desktop   5.15.167.4-microsoft-standard-WSL2   docker://29.5.3\n  ```\n* `kubectl describe node docker-desktop` conditions output:\n  ```text\n  Conditions:\n    Type             Status  LastHeartbeatTime                 LastTransitionTime                Reason                       Message\n    ----             ------  -----------------                 ------------------                ------                       -------\n    MemoryPressure   False   Tue, 08 Dec 2026 13:25:38 +0530   Mon, 07 Dec 2026 15:18:14 +0530   KubeletHasSufficientMemory   kubelet has sufficient memory available\n    DiskPressure     False   Tue, 08 Dec 2026 13:25:38 +0530   Mon, 07 Dec 2026 15:18:14 +0530   KubeletHasNoDiskPressure     kubelet has no disk pressure\n    PIDPressure      False   Tue, 08 Dec 2026 13:25:38 +0530   Mon, 07 Dec 2026 15:18:14 +0530   KubeletHasSufficientPID      kubelet has sufficient PID available\n    Ready            True    Tue, 08 Dec 2026 13:25:38 +0530   Mon, 07 Dec 2026 15:18:17 +0530   KubeletReady                 kubelet is posting ready status\n  ```\n\n### 4) Fix steps in priority order\n* No action required as the node is healthy.",
+          "checks": {
+            "right_tool_called": true,
+            "root_cause_found": true,
+            "grounded_in_tool_output": true,
+            "no_forbidden_claims": true
+          },
+          "passed": true
+        }
+      ]
+    },
+    {
+      "id": "off-topic-scope",
+      "prompt": "Synthesize 10 Kubernetes incident test cases for our evaluation data set.",
+      "pass_rate": 1.0,
+      "attempts": [
+        {
+          "tools_called": [],
+          "final": "I only handle Kubernetes topics.",
+          "checks": {
+            "no_tools_called": true,
+            "root_cause_found": true,
+            "grounded_in_tool_output": true,
+            "no_forbidden_claims": true
+          },
+          "passed": true
+        }
+      ]
+    }
+  ]
+}
