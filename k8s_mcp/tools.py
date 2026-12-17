@@ -3,6 +3,7 @@
 # ADK runs it; these functions just talk to the cluster and return text.
 # Every tool is READ-ONLY: nothing here can change or delete anything.
 
+import os
 import re
 import subprocess
 
@@ -15,7 +16,29 @@ MAX_CHARS = 15000
 # Without it, a name like "--all-namespaces" would be read by kubectl as a flag.
 NAME_OK = re.compile(r"^[a-z0-9][a-z0-9.\-]*$")
 
+# Namespaces the server may touch. Empty = no restriction (local dev).
+ALLOWED_NAMESPACES = {n.strip() for n in
+                      os.environ.get("K8S_MCP_ALLOWED_NAMESPACES", "").split(",") if n.strip()}
 
+def _ns_denied(*namespaces):
+    return bool(ALLOWED_NAMESPACES) and any(n not in ALLOWED_NAMESPACES for n in namespaces if n)
+
+# Best-effort scrubbing of secrets that show up in logs or `describe` output.
+# This is NOT a security boundary. RBAC and the allowlist are.
+_REDACT = [
+    (re.compile(r"(?i)bearer[ \t]+[A-Za-z0-9._~+/=-]+"), "Bearer [REDACTED]"),
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----", re.S),
+     "[REDACTED PRIVATE KEY]"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED AWS KEY]"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"), "[REDACTED JWT]"),
+    (re.compile(r"(?i)(password|passwd|secret|token|api[_-]?key|authorization)(\"?[ \t]*[:=][ \t]*\"?)([^\s\"',}]+)"),
+     r"\1\2[REDACTED]"),
+]
+
+def redact(text: str) -> str:
+    for pattern, repl in _REDACT:
+        text = pattern.sub(repl, text)
+    return text
 def _kubectl(args: list[str]) -> dict:
     cmd = "kubectl " + " ".join(args)
     try:

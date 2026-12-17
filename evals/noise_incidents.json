@@ -1,0 +1,23 @@
+[
+  {"category": "image_pull", "namespace": "billing", "workload": "billing-worker",
+   "symptom": "billing worker never starts, the image cannot be pulled",
+   "root_cause": "registry credentials for the billing-worker image expired",
+   "evidence": "ErrImagePull unauthorized: authentication required",
+   "fix": "refresh the registry pull secret", "confirmed": 1},
+
+  {"category": "crashloop", "namespace": "billing", "workload": "invoice-svc",
+   "symptom": "invoice service crash loops right after a deployment",
+   "root_cause": "the new release reads PORT before the environment sets it",
+   "evidence": "panic: PORT is empty", "fix": "roll back and set PORT", "confirmed": 0},
+
+  {"category": "scheduling", "namespace": "billing", "workload": "billing-worker",
+   "symptom": "billing worker stays Pending and is never scheduled",
+   "root_cause": "node affinity requires disktype=ssd, which no node has",
+   "evidence": "0/1 nodes are available: node affinity mismatch",
+   "fix": "remove or correct the node affinity", "confirmed": 1},
+
+  {"category": "service", "namespace": "billing", "workload": "invoice-svc",
+   "symptom": "invoice service returns 503 to callers",
+   "root_cause": "all invoice-svc pods are unready, so endpoints are empty",
+   "evidence": "endpoints <none>", "fix": "fix the readiness probe", "confirmed": 0}
+]
